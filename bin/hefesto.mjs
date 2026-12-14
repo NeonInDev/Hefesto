@@ -92,6 +92,15 @@ function openBrowser(url) {
   child.unref();
 }
 
+async function serverAlive(url) {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(1_500) });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 async function start() {
   const dist = resolve(root, "packages/web/dist/index.html");
   if (!existsSync(dist)) {
@@ -99,10 +108,16 @@ async function start() {
     process.exit(1);
   }
 
+  const url = `http://127.0.0.1:${port}/`;
+  if (await serverAlive(url)) {
+    console.log(`Hefesto já está rodando em ${url}`);
+    openBrowser(url);
+    return;
+  }
+
   const guard = await run(process.execPath, [resolve(root, "scripts/ensure-port.ts")]);
   if (guard.code !== 0) process.exit(guard.code);
 
-  const url = `http://127.0.0.1:${port}/`;
   const child = spawn(process.execPath, [resolve(root, "packages/server/src/index.ts")], {
     cwd: root,
     stdio: "inherit",
