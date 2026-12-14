@@ -2,7 +2,7 @@
   <img src="docs/hefesto-banner.svg" alt="Hefesto — a forja de agentes opencode" width="100%">
 </p>
 
-Hefesto é uma aplicação web local para criar e operar agentes de código. Cada agente é uma **instância**
+Hefesto (vibe codado) é uma aplicação web local para criar e operar agentes de código. Cada agente é uma **instância**
 independente, com identidade própria, modelo selecionado, conversa persistida e um processo `opencode serve`
 isolado.
 
@@ -13,11 +13,13 @@ e as engines das instâncias são separadas: nenhuma credencial ou conector vaza
 
 - Instâncias com foto, nome, descrição, personalidade, instruções, cor e modelo.
 - Um `opencode serve` isolado por instância, com portas e diretórios próprios.
+- Compatível com opencode 1.x (API v1) e 2.x (API v2), com detecção automática do protocolo.
 - Chat com histórico, streaming, status de execução, parada por `Esc` e renderização Markdown.
 - Modelos gratuitos do pacote embutido do opencode: `opencode` e `opencode-go`.
 - Provedores externos conectados com API key apenas na engine da instância.
 - Conectores MCP por instância, com configuração guiada, credenciais mascaradas e status real.
 - Conector Discord com 34 ferramentas, convite de bot e bridge inbound para menções/DMs.
+- Três cérebros: conversa pública, controle do servidor (incluindo histórico do chat) e controle do PC só para o owner.
 - Servidor local com API HTTP, proxy SSE/HTTP e banner ASCII no terminal.
 - Instaladores Linux e Windows em user-space, sem sudo/admin.
 - `npm start` detecta a porta ocupada e pergunta se pode encerrar o processo atual.
@@ -33,6 +35,10 @@ Para instalar pelo bootstrap:
 Node.js, npm e opencode **não** precisam estar instalados; o bootstrap instala tudo em user-space.
 
 Para rodar direto do código-fonte: Node.js 26+, npm e o binário `opencode` no `PATH`.
+
+O Hefesto conversa com opencode 1.19+ e opencode 2.x. O protocolo é detectado automaticamente ao iniciar cada
+engine (`/global/health` no 1.x, `/api/info` no 2.x, com autenticação básica usando a senha efêmera anunciada
+pelo `opencode serve` no 2.x).
 
 ## Instalação
 
@@ -194,10 +200,12 @@ antigos de configuração de conector (`?config=1`) são redirecionados para a p
 
 1. O servidor sobe uma engine de catálogo isolada em `data/catalog`.
 2. Ao criar uma instância, o Hefesto inicia outra engine `opencode serve` em `data/engines/<id>`.
-3. O modelo escolhido e o prompt da instância são enviados nas conversas daquela engine.
+3. O modelo escolhido e o prompt da instância são aplicados à sessão daquela engine; no opencode 2.x o modelo é
+   selecionado na sessão antes de cada mensagem.
 4. Provedores conectados pela interface gravam a chave somente no opencode da instância.
 5. Conectores MCP são registrados na engine da instância e reiniciam essa engine quando necessário.
-6. O status dos conectores vem do endpoint `GET /mcp` do opencode.
+6. O status dos conectores vem de `GET /mcp` (opencode 1.x) ou `GET /api/mcp` (opencode 2.x).
+7. Ao iniciar, todas as instâncias são pré-aquecidas para a primeira mensagem não pagar o custo de subir a engine.
 
 Cada engine recebe um ambiente limpo. Variáveis como `OPENCODE_CONFIG`, `OPENCODE_DB`, `*_API_KEY`, `*_TOKEN`,
 `AWS_*`, `AZURE_*` e `GOOGLE_APPLICATION_CREDENTIALS` são removidas para evitar vazamento de credenciais globais.
@@ -211,8 +219,8 @@ Cada engine recebe um ambiente limpo. Variáveis como `OPENCODE_CONFIG`, `OPENCO
 
 ## Conectores MCP
 
-O catálogo começa com o conector `discord` e aceita servidores MCP próprios via `local` (stdio) ou `remote`
-(SSE/HTTP). Cada instância mantém sua própria lista de conectores.
+O catálogo começa com os conectores `discord`, `hefesto` e `pc` e aceita servidores MCP próprios via `local` (stdio)
+ou `remote` (SSE/HTTP). Cada instância mantém sua própria lista de conectores.
 
 ### Discord
 
@@ -242,6 +250,25 @@ Campos do conector:
 
 O conector roda dentro do próprio Hefesto, em `packages/connectors/discord`. O bridge responde a menções e DMs. Ao iniciar, o servidor sobe automaticamente as instâncias que têm token salvo para manter o bot online.
 
+## Cérebros
+
+O Hefesto separa o que o agente pode fazer em três cérebros, cada um com o seu próprio conector MCP e uma
+ferramenta por ação:
+
+1. **Conversa (cérebro 1)** — o chat comum e a API `POST /api/instances/<id>/bridge`, sem ferramentas
+   privilegiadas. Serve para qualquer pessoa conversar com a instância.
+2. **Servidor (cérebro 2)** — conector `hefesto`: `hefesto_status`, `hefesto_instancias`, `hefesto_instancia`,
+   `hefesto_modelos`, `hefesto_conectores`, `hefesto_historico`, `hefesto_conversar`, `hefesto_abortar` e
+   `hefesto_nova_conversa`. O `hefesto_historico` lê o histórico do chat (texto e ferramentas usadas).
+3. **PC (cérebro 3)** — conector `pc`: `pc_estado`, `pc_info_sistema`, `pc_executar_comando`,
+   `pc_listar_diretorio`, `pc_ler_arquivo`, `pc_escrever_arquivo`, `pc_mover_arquivo`, `pc_apagar_arquivo`,
+   `pc_listar_processos` e `pc_abrir`. Controle total do computador, exclusivo do owner.
+
+O owner do cérebro 3 é definido por `HEFESTO_OWNER_IDS` (IDs do Discord). A interface web sempre tem acesso de
+owner, porque roda na máquina do dono. No Discord, a mensagem só ganha a permissão quando o `id` do autor está na
+lista. Antes de cada turno o servidor grava `data/engines/<id>/brain.json` com a autorização; as ferramentas `pc_*`
+leem esse arquivo e recusam a execução quando a conversa não é do owner.
+
 ## Configuração
 
 O servidor carrega automaticamente o arquivo `.env` da raiz.
@@ -252,6 +279,7 @@ O servidor carrega automaticamente o arquivo `.env` da raiz.
 | `OPENCODE_BIN` | `opencode` no PATH | Binário do motor. |
 | `HEFESTO_MODEL` | automático | Modelo padrão no formato `provedor/modelo`. |
 | `HEFESTO_DATA_DIR` | `./data` no checkout; `~/.local/share/hefesto` no Linux instalado; `%LOCALAPPDATA%\Hefesto` no Windows | Diretório de persistência. |
+| `HEFESTO_OWNER_IDS` | `1454628188717191209,1442928336329379925` | IDs do Discord autorizados no cérebro 3 (PC). |
 
 ## Persistência e segredos
 
@@ -286,9 +314,13 @@ da API.
 | `POST /api/instances/:id/connectors/:alias/connect` | Conecta um conector. |
 | `POST /api/instances/:id/connectors/:alias/disconnect` | Desconecta um conector. |
 | `POST /api/instances/:id/session` | Garante a sessão da instância. |
+| `GET /api/instances/:id/messages` | Histórico da sessão normalizado (funciona em v1 e v2). |
+| `GET /api/instances/:id/session-status` | Status de execução da sessão. |
+| `GET /api/instances/:id/events` | Stream SSE de eventos da engine da instância. |
+| `POST /api/instances/:id/prompt` | Enfileira uma mensagem na sessão da instância. |
 | `POST /api/instances/:id/reset` | Zera a sessão atual. |
 | `POST /api/instances/:id/abort` | Interrompe a tarefa em andamento. |
-| `POST /api/instances/:id/bridge` | Recebe uma mensagem do bridge Discord e devolve a resposta da instância. |
+| `POST /api/instances/:id/bridge` | Recebe uma mensagem do bridge Discord (com `authorId`) e devolve a resposta da instância. |
 | `/oc/i/:id/...` | Proxy SSE/HTTP para a engine da instância. |
 
 ## Estrutura
@@ -298,7 +330,7 @@ packages/engine      cliente HTTP tipado do opencode (sessões, prompts, SSE, MC
 packages/core        orquestrador, isolamento de ambiente, health check e registro de conectores
 packages/server      API HTTP, proxy /oc/i/:id, estáticos e banner ASCII
 packages/web         React + Vite: landing, onboarding, painel, chat, conectores e ajustes
-packages/connectors  catálogo MCP e conector Discord local (stdio + bridge inbound)
+packages/connectors  catálogo MCP, conector Discord e cérebros hefesto/pc locais (stdio)
 scripts              bootstrap Linux/Windows, instalação, smoke e verificação interativa da porta
 data/                instâncias, catálogo e engines isoladas (ignorado pelo git)
 ```

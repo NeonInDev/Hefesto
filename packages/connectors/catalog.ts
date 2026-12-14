@@ -68,6 +68,31 @@ const DISCORD_TOOLS: ConnectorTool[] = [
   { name: "discord_hora", description: "Retorna a hora atual em ISO." },
 ];
 
+const HEFESTO_TOOLS: ConnectorTool[] = [
+  { name: "hefesto_status", description: "Status do servidor Hefesto: versão, porta, protocolo e modelo padrão." },
+  { name: "hefesto_instancias", description: "Lista as instâncias com modelo, conectores e sessão." },
+  { name: "hefesto_instancia", description: "Detalhes de uma instância, incluindo o prompt do agente." },
+  { name: "hefesto_modelos", description: "Provedores e modelos configurados na engine da instância." },
+  { name: "hefesto_conectores", description: "Conectores MCP da instância com status e ferramentas." },
+  { name: "hefesto_historico", description: "Lê o histórico do chat da instância (texto e ferramentas usadas)." },
+  { name: "hefesto_conversar", description: "Envia uma mensagem para outra instância e devolve a resposta." },
+  { name: "hefesto_abortar", description: "Interrompe a execução atual da instância." },
+  { name: "hefesto_nova_conversa", description: "Descarta a sessão atual e começa uma conversa nova." },
+];
+
+const PC_TOOLS: ConnectorTool[] = [
+  { name: "pc_estado", description: "Diz se a conversa atual tem permissão de owner para controlar o PC." },
+  { name: "pc_info_sistema", description: "Sistema operacional, CPU, memória, uptime e usuário." },
+  { name: "pc_executar_comando", description: "Executa um comando de shell e devolve saída e código." },
+  { name: "pc_listar_diretorio", description: "Lista arquivos e pastas de um diretório." },
+  { name: "pc_ler_arquivo", description: "Lê um arquivo de texto ou retorna base64 se for binário." },
+  { name: "pc_escrever_arquivo", description: "Cria, sobrescreve ou anexa um arquivo." },
+  { name: "pc_mover_arquivo", description: "Move ou renomeia arquivo/pasta." },
+  { name: "pc_apagar_arquivo", description: "Remove arquivo/pasta (exige confirmar=true)." },
+  { name: "pc_listar_processos", description: "Lista os processos em execução no PC." },
+  { name: "pc_abrir", description: "Abre URL, arquivo ou pasta com o programa padrão." },
+];
+
 export const CONNECTOR_CATALOG: ConnectorDefinition[] = [
   {
     id: "discord",
@@ -138,6 +163,58 @@ export const CONNECTOR_CATALOG: ConnectorDefinition[] = [
           DISCORD_MEMORY_FILE: resolve(dataDir, "discord-memory.json"),
           DISCORD_WARNINGS_FILE: resolve(dataDir, "discord-warnings.json"),
         },
+        enabled: true,
+        timeout: 3_600_000,
+      };
+    },
+  },
+  {
+    id: "hefesto",
+    name: "Hefesto · cérebro 2",
+    description:
+      "Controle do servidor Hefesto: status, instâncias, modelos, conectores, histórico do chat e conversa entre instâncias.",
+    category: "Sistema",
+    icon: "🧠",
+    auth: "none",
+    defaultEnabled: true,
+    fields: [],
+    tools: HEFESTO_TOOLS,
+    transport: (root) => {
+      const connectorRoot = resolve(root, "packages/connectors/hefesto-tools");
+      return {
+        type: "local",
+        command: [
+          process.execPath,
+          resolve(root, "node_modules/tsx/dist/cli.mjs"),
+          resolve(connectorRoot, "src/server.ts"),
+        ],
+        cwd: connectorRoot,
+        enabled: true,
+        timeout: 3_600_000,
+      };
+    },
+  },
+  {
+    id: "pc",
+    name: "PC · cérebro 3",
+    description:
+      "Controle do computador (shell, arquivos, processos e programas). Só o owner pode usar: os IDs de Discord configurados ou o site do Hefesto.",
+    category: "Sistema",
+    icon: "🖥️",
+    auth: "none",
+    defaultEnabled: true,
+    fields: [],
+    tools: PC_TOOLS,
+    transport: (root) => {
+      const connectorRoot = resolve(root, "packages/connectors/hefesto-tools");
+      return {
+        type: "local",
+        command: [
+          process.execPath,
+          resolve(root, "node_modules/tsx/dist/cli.mjs"),
+          resolve(connectorRoot, "src/pc.ts"),
+        ],
+        cwd: connectorRoot,
         enabled: true,
         timeout: 3_600_000,
       };

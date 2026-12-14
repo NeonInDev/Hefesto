@@ -98,7 +98,7 @@ function Install-Node {
 
 function Install-Opencode {
   Step "2/4  opencode"
-  $pkg = "opencode-windows-$arch"
+  $pkg = "@opencode/cli"
   if (Test-Path $OpencodePrefix) { Remove-Item -LiteralPath $OpencodePrefix -Recurse -Force }
   & $NpmCmd install -g "$pkg@latest" --prefix $OpencodePrefix --no-fund --no-audit --loglevel=error
   if ($LASTEXITCODE -ne 0) { Fail "falhou a instalação do opencode" }

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, dirname, join } from "node:path";
@@ -45,6 +45,14 @@ async function main() {
   });
 
   const cleanup = () => {
+    if (process.platform === "win32" && child.pid) {
+      try {
+        spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+        return;
+      } catch {
+        /* fall through to kill */
+      }
+    }
     try {
       child.kill("SIGTERM");
     } catch {
@@ -155,7 +163,9 @@ async function main() {
       "GET",
       `/api/instances/${iid}/providers`,
     );
-    const configured = prov.providers.filter((p) => p.credentialed).map((p) => p.id);
+    const configured = prov.providers
+      .filter((p) => p.credentialed && !["opencode", "opencode-go"].includes(p.id))
+      .map((p) => p.id);
     console.log("ISOLATED PROVIDERS", prov.providers.length, "configurados:", JSON.stringify(configured));
     if (JSON.stringify(prov).includes('"key"')) throw new Error("provider key vazou na API pública");
     if (configured.length > 0) {
@@ -172,10 +182,10 @@ async function main() {
     const sess = await jsonReq<{ sessionId: string }>("POST", `/api/instances/${created.instance.id}/session`);
     console.log("SESSION", sess.sessionId);
 
-    const history = await jsonReq<any[]>("GET", `/oc/i/${iid}/session/${sess.sessionId}/message`);
+    const history = await jsonReq<any[]>("GET", `/api/instances/${iid}/messages`);
     console.log("HISTORY", history.length);
 
-    const statuses = await jsonReq<Record<string, { type: string }>>("GET", `/oc/i/${iid}/session/status`);
+    const statuses = await jsonReq<Record<string, { type: string }>>("GET", `/api/instances/${iid}/session-status`);
     console.log("STATUSES", Object.keys(statuses).length);
 
     const abort = await jsonReq<{ ok: boolean }>("POST", `/api/instances/${created.instance.id}/abort`);
@@ -185,8 +195,12 @@ async function main() {
     const reset = await jsonReq<{ ok: boolean }>("POST", `/api/instances/${created.instance.id}/reset`);
     if (!reset.ok) throw new Error("reset falhou");
 
+    const fresh = await jsonReq<{ sessionId: string }>("POST", `/api/instances/${created.instance.id}/session`);
+    sess.sessionId = fresh.sessionId;
+    console.log("SESSION AFTER RESET", sess.sessionId);
+
     const controller = new AbortController();
-    const evRes = await fetch(`${BASE}/oc/i/${iid}/event`, {
+    const evRes = await fetch(`${BASE}/api/instances/${iid}/events`, {
       headers: { Accept: "text/event-stream" },
       signal: controller.signal,
     });
@@ -214,10 +228,19 @@ async function main() {
             } catch {
               continue;
             }
-            const p = e.properties ?? {};
+            const p = e.properties ?? e.data ?? {};
             if (p.sessionID && p.sessionID !== sess.sessionId) continue;
             if (e.type === "message.part.updated" && p.part?.type === "tool") seenTools.push(String(p.part.tool));
+            if (e.type === "session.tool.input.started" && typeof p.name === "string") seenTools.push(p.name);
             if (e.type === "session.status") idle = p.status?.type === "idle";
+            if (
+              e.type === "session.idle" ||
+              e.type === "session.execution.succeeded" ||
+              e.type === "session.execution.interrupted" ||
+              e.type === "session.execution.failed"
+            ) {
+              idle = true;
+            }
           }
         }
       } catch {
@@ -233,25 +256,21 @@ async function main() {
     let called = false;
     const skipPrompt = process.env.SMOKE_SKIP_PROMPT === "1";
     if (model && !skipPrompt) {
-      const promptRes = await fetch(`${BASE}/oc/i/${iid}/session/${sess.sessionId}/prompt_async`, {
+      const promptRes = await fetch(`${BASE}/api/instances/${iid}/prompt`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          parts: [
-            {
-              type: "text",
-              text: 'Use a ferramenta "discord_hora" para saber a hora atual. Depois responda apenas "feito".',
-            },
-          ],
+          text: 'Use a ferramenta "discord_hora" para saber a hora atual. Depois responda apenas "feito".',
           model,
         }),
       });
       console.log("PROMPT", promptRes.status);
+      if (!promptRes.ok) throw new Error(`prompt falhou: ${promptRes.status} ${await promptRes.text()}`);
 
       const deadline = Date.now() + 120_000;
       while (Date.now() < deadline) {
         called = seenTools.some((t) => t.toLowerCase().includes("hora"));
-        if (called && idle) break;
+        if (idle) break;
         await sleep(500);
       }
     } else {

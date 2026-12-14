@@ -97,14 +97,11 @@ install_node() {
 
 install_opencode() {
   step "2/4  opencode"
-  local pkg="opencode-linux-$ARCH"
-  local bin="$OPENCODE_PREFIX/lib/node_modules/$pkg/bin/opencode"
+  local bin="$OPENCODE_PREFIX/bin/opencode"
   rm -rf "$OPENCODE_PREFIX"
-  "$NODE_DIR/bin/npm" install -g "$pkg@latest" --prefix "$OPENCODE_PREFIX" \
+  "$NODE_DIR/bin/npm" install -g "@opencode/cli@latest" --prefix "$OPENCODE_PREFIX" \
     --no-fund --no-audit --loglevel=error || die "falhou a instalação do opencode"
   [ -x "$bin" ] || die "binário do opencode não encontrado em $bin"
-  mkdir -p "$OPENCODE_PREFIX/bin"
-  ln -sfn "$bin" "$OPENCODE_PREFIX/bin/opencode"
   ok "opencode $("$OPENCODE_PREFIX/bin/opencode" --version) instalado em $OPENCODE_PREFIX"
 }
 

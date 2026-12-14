@@ -31,6 +31,7 @@
     "packages/server/src/",
     "packages/connectors/catalog.ts",
     "packages/connectors/discord/",
+    "packages/connectors/hefesto-tools/",
     "packages/web/dist/",
     "scripts/ensure-port.ts",
     "README.md"
@@ -44,8 +45,11 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "A forja local de agentes opencode: inst\u00e2ncias isoladas, chat, modelos e conectores MCP.",
+  "description": "A forja local de agentes opencode: instâncias isoladas, chat, modelos e conectores MCP (vibe codado).",
   "engines": {
     "node": ">=26"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
   }
 }

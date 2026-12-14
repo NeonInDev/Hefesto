@@ -2,6 +2,7 @@ import type { ConnectorView } from "../api";
 
 const LABELS: Record<string, { label: string; tone: string }> = {
   connected: { label: "conectado", tone: "ok" },
+  pending: { label: "conectando", tone: "warn" },
   disabled: { label: "desativado", tone: "dim" },
   failed: { label: "falhou", tone: "bad" },
   needs_auth: { label: "precisa de auth", tone: "warn" },

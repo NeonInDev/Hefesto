@@ -3,7 +3,13 @@ import { createServer } from "node:net";
 import { existsSync } from "node:fs";
 import { delimiter, dirname, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { OpenCodeClient, type McpConfig, type ModelRef, type ProviderInfo } from "../../engine/src/index.ts";
+import {
+  OpenCodeClient,
+  type McpConfig,
+  type ModelRef,
+  type OpenCodeMode,
+  type ProviderInfo,
+} from "../../engine/src/index.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -24,6 +30,7 @@ export interface HefestoStatus {
   port: number;
   baseUrl: string;
   version?: string;
+  api?: OpenCodeMode;
   defaultModel?: ModelRef;
   connectors: string[];
 }
@@ -33,6 +40,7 @@ export class Hefesto {
   private child?: ChildProcess;
   private _port = 0;
   private _version?: string;
+  private _api: OpenCodeMode = "v1";
   private _defaultModel?: ModelRef;
   private registeredConnectors: string[] = [];
 
@@ -52,12 +60,18 @@ export class Hefesto {
     return this._version;
   }
 
+  get api(): OpenCodeMode {
+    return this._api;
+  }
+
   get defaultModel(): ModelRef | undefined {
     return this._defaultModel;
   }
 
   /**
    * Spawns `opencode serve` on a free port and waits until it is healthy.
+   * opencode 2.x prints its ephemeral password to stdout; we capture it so the
+   * client can authenticate against the `/api/*` surface.
    */
   static async start(opts: HefestoOptions = {}): Promise<Hefesto> {
     const port = opts.port ?? (await findFreePort());
@@ -65,24 +79,38 @@ export class Hefesto {
 
     const child = spawnCommand(bin, ["serve", "--port", String(port), "--hostname", "127.0.0.1"], {
       env: opts.env ?? process.env,
-      stdio: ["ignore", "ignore", "inherit"],
+      stdio: ["ignore", "pipe", "inherit"],
     });
 
     const baseUrl = `http://127.0.0.1:${port}`;
     const client = new OpenCodeClient(baseUrl);
 
-    // Wait for health, up to 30s.
+    readLines(child.stdout, (line) => {
+      const match = /^server password\s+(\S+)\s*$/.exec(stripAnsi(line).trim());
+      if (match?.[1]) client.setPassword(match[1]);
+    });
+
+    // Wait for the API, up to 30s. v2 advertises itself on /api/info after the
+    // password arrives; v1 answers /global/health without auth.
     let version: string | undefined;
+    let mode: OpenCodeMode = "v1";
     try {
       const deadline = Date.now() + 30_000;
       for (;;) {
         if (child.exitCode !== null) throw new Error(`opencode exited early with code ${child.exitCode}`);
         try {
-          const h = await client.health();
-          version = h.version;
+          const detected = await client.detect();
+          mode = detected.mode;
+          version = detected.version;
           break;
         } catch {
-          if (Date.now() > deadline) throw new Error("opencode serve did not become healthy in time");
+          if (Date.now() > deadline) {
+            throw new Error(
+              client.hasPassword
+                ? "opencode serve did not become healthy in time"
+                : "opencode serve did not become healthy in time (no server password was announced)",
+            );
+          }
           await sleep(250);
         }
       }
@@ -95,11 +123,16 @@ export class Hefesto {
     h.child = child;
     h._port = port;
     h._version = version;
+    h._api = mode;
+    // The detection client owns the captured password and the resolved wire
+    // protocol; carry both over so real calls do not fall back to v1 routes.
+    h.client.setPassword(client.serverPassword);
+    h.client.mode = mode;
     h._defaultModel = await h.pickDefaultModel();
 
     for (const connector of opts.connectors ?? []) {
       try {
-        await client.addMcp(connector.alias, connector.config);
+        await h.client.addMcp(connector.alias, connector.config);
         h.registeredConnectors.push(connector.alias);
       } catch (e) {
         console.error(`[hefesto] falha ao registrar conector ${connector.alias}:`, (e as Error).message);
@@ -138,12 +171,17 @@ export class Hefesto {
       if (providerID && modelID) return { providerID, modelID };
     }
 
+    const serverDefault = await this.client.defaultModel().catch(() => undefined);
+    if (serverDefault) return serverDefault;
+
     const { providers } = await this.client.listProviders();
     const withModels = providers.filter((p) => p.models && Object.keys(p.models).length > 0);
     // Prefer a provider that already has a key / api source.
     const ready = withModels.filter((p) => p.key || p.source === "api");
     const pool = ready.length ? ready : withModels;
-    const p = pool[0];
+    // opencode's own free provider should win over external providers.
+    const preferred = pool.find((p) => p.id === "opencode" || p.id === "opencode-go");
+    const p = preferred ?? pool[0];
     if (!p?.models) return undefined;
     const modelId = Object.keys(p.models)[0];
     return { providerID: p.id, modelID: modelId };
@@ -160,6 +198,7 @@ export class Hefesto {
       port: this._port,
       baseUrl: this.baseUrl,
       version: this._version,
+      api: this._api,
       defaultModel: this._defaultModel,
       connectors: [...this.registeredConnectors],
     };
@@ -168,6 +207,28 @@ export class Hefesto {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+function stripAnsi(value: string): string {
+  return value.replace(/\u001b\[[0-9;]*m/g, "");
+}
+
+/** Calls `onLine` for every newline-terminated line read from a child stream. */
+function readLines(stream: NodeJS.ReadableStream | null, onLine: (line: string) => void): void {
+  if (!stream) return;
+  let buffer = "";
+  stream.on("data", (chunk: Buffer | string) => {
+    buffer += chunk.toString();
+    let index: number;
+    while ((index = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, index).replace(/\r$/, "");
+      buffer = buffer.slice(index + 1);
+      onLine(line);
+    }
+    // Never let a runaway line grow unbounded.
+    if (buffer.length > 16_384) buffer = buffer.slice(-2_048);
+  });
+  stream.on("error", () => {});
 }
 
 /**

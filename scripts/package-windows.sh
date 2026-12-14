@@ -12,7 +12,7 @@ case "$ARCH" in
 esac
 
 NODE_CHANNEL="${NODE_CHANNEL:-latest-v26.x}"
-OPENCODE_VERSION="${OPENCODE_VERSION:-1.19.6}"
+OPENCODE_VERSION="${OPENCODE_VERSION:-2.3.0}"
 OUT_DIR="${OUT_DIR:-$ROOT/dist}"
 
 WORK="$(mktemp -d)"
@@ -75,7 +75,7 @@ mv "$WORK/node/${FILE%.zip}" "$APP/node"
 
 echo "> opencode $OPENCODE_VERSION (windows-$ARCH)"
 curl -fsSL -o "$WORK/opencode.tgz" \
-  "https://registry.npmjs.org/opencode-windows-$ARCH/-/opencode-windows-$ARCH-$OPENCODE_VERSION.tgz"
+  "https://registry.npmjs.org/@opencode/cli-windows-$ARCH/-/cli-windows-$ARCH-$OPENCODE_VERSION.tgz"
 mkdir -p "$APP/opencode"
 tar -xzf "$WORK/opencode.tgz" -C "$WORK" package/bin/opencode.exe
 mv "$WORK/package/bin/opencode.exe" "$APP/opencode/opencode.exe"

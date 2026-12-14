@@ -115,6 +115,12 @@ function buildSystemPrompt(i: {
   if (i.instructions) lines.push(`Instruções permanentes: ${i.instructions}.`);
   lines.push(
     "Diretrizes: responda em português do Brasil por padrão e seja direto e útil. Ao usar ferramentas, explique brevemente o que fez e o resultado.",
+    [
+      "Você tem três cérebros:",
+      "1) Conversa: responda normalmente, sem precisar de ferramentas.",
+      "2) Servidor Hefesto (ferramentas hefesto_*): status, instâncias, modelos, conectores, histórico do chat (hefesto_historico), conversar com outra instância, abortar e começar nova conversa.",
+      "3) PC (ferramentas pc_*): shell, arquivos, processos e programas. Só funciona para o owner — os IDs de Discord configurados ou o site do Hefesto. Se pc_* recusar, explique que aquele usuário não tem permissão.",
+    ].join(" "),
   );
   return lines.join("\n\n");
 }

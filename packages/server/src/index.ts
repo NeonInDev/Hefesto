@@ -20,6 +20,7 @@ import {
   resolveConnectors,
 } from "./connectors.ts";
 import { printBanner } from "./banner.ts";
+import { BrainGate, isOwnerId } from "./brain.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "../../..");
@@ -69,15 +70,17 @@ async function main() {
     return connectorLaunches(instance?.connectors, ROOT, current.defaultConnectors, {
       HEFESTO_INSTANCE_ID: id,
       HEFESTO_SERVER_URL: `http://127.0.0.1:${PORT}`,
+      HEFESTO_BRAIN_FILE: join(DATA_DIR, "engines", id, "brain.json"),
     });
   });
+  const brains = new BrainGate(join(DATA_DIR, "engines"));
   const status = await catalog.status();
   console.log(
     `catálogo opencode ${status.version ?? "?"} na porta ${status.port} · conectores padrão ${initialSettings.defaultConnectors.length}`,
   );
 
   const server = http.createServer((req, res) => {
-    handle(req, res, catalog, catalogDir, engines, store, settings).catch((e: unknown) => {
+    handle(req, res, catalog, catalogDir, engines, store, settings, brains).catch((e: unknown) => {
       const err = e instanceof HttpError ? e : new HttpError(500, (e as Error)?.message ?? "erro interno");
       if (res.headersSent) {
         res.end();
@@ -95,6 +98,7 @@ async function main() {
 
   server.listen(PORT, "127.0.0.1", () => console.log(`> abra http://127.0.0.1:${PORT}`));
 
+  // Prewarm every instance so the first message does not pay the engine startup cost.
   void Promise.all(
     (await store.list()).map(async (instance) => {
       const bridge = instance.connectors?.some(
@@ -103,12 +107,13 @@ async function main() {
           connector.enabled &&
           Boolean(connector.config?.token),
       );
-      if (!bridge) return;
       try {
         await engines.get(instance.id);
-        console.log(`[hefesto] bridge Discord pronto: ${instance.name}`);
+        console.log(
+          `[hefesto] instância pronta: ${instance.name}${bridge ? " (bridge Discord)" : ""}`,
+        );
       } catch (e) {
-        console.error(`[hefesto] falha ao iniciar bridge de ${instance.name}:`, (e as Error).message);
+        console.error(`[hefesto] falha ao iniciar ${instance.name}:`, (e as Error).message);
       }
     }),
   );
@@ -133,10 +138,11 @@ async function handle(
   engines: EngineManager,
   store: InstanceStore,
   settings: SettingsStore,
+  brains: BrainGate,
 ): Promise<void> {
   const u = new URL(req.url ?? "/", "http://x");
   if (u.pathname === "/api" || u.pathname.startsWith("/api/")) {
-    await handleApi(req, res, u, catalog, catalogDir, engines, store, settings);
+    await handleApi(req, res, u, catalog, catalogDir, engines, store, settings, brains);
     return;
   }
   const proxied = u.pathname.match(/^\/oc\/i\/([^/]+)(\/.*)?$/);
@@ -147,7 +153,7 @@ async function handle(
       return;
     }
     const engine = await engines.get(instanceId);
-    proxy(req, res, (proxied[2] || "/") + u.search, engine.port);
+    proxy(req, res, (proxied[2] || "/") + u.search, engine.port, engine.client.authorizationHeader);
     return;
   }
   if (req.method !== "GET" && req.method !== "HEAD") {
@@ -166,6 +172,7 @@ async function handleApi(
   engines: EngineManager,
   store: InstanceStore,
   settings: SettingsStore,
+  brains: BrainGate,
 ): Promise<void> {
   const seg = u.pathname.split("/").filter(Boolean);
   const method = req.method ?? "GET";
@@ -235,6 +242,7 @@ async function handleApi(
         const model = instance.model ?? (await pickModel(engine, auth?.providerID));
         if (model) instance = (await store.update(instance.id, { model })) ?? instance;
         const session = await engine.client.createSession({ title: instance.name });
+        if (model) await engine.client.switchModel(session.id, model);
         instance = (await store.setSession(instance.id, session.id)) ?? instance;
       } catch (e) {
         await engines.stop(instance.id);
@@ -288,28 +296,31 @@ async function handleApi(
     const body = await readJson(req, 32_000);
     const text = typeof body.text === "string" ? body.text.trim().slice(0, 20_000) : "";
     if (!text) throw new HttpError(400, "mensagem vazia");
+    const owner = isOwnerId(body.authorId);
     const engine = await engines.get(instance.id);
-    let sessionId = instance.sessionId;
-    if (!sessionId) {
-      const session = await engine.client.createSession({ title: instance.name });
-      sessionId = session.id;
-      await store.setSession(instance.id, sessionId);
-    }
-    const prompt = {
-      parts: [{ type: "text" as const, text }],
-      system: instance.systemPrompt,
-      model: instance.model,
-    };
-    let result;
-    try {
-      result = await engine.client.sendPrompt(sessionId, prompt);
-    } catch (e) {
-      if (!/404|not found/i.test((e as Error).message)) throw e;
-      const session = await engine.client.createSession({ title: instance.name });
-      sessionId = session.id;
-      await store.setSession(instance.id, sessionId);
-      result = await engine.client.sendPrompt(sessionId, prompt);
-    }
+
+    const result = await brains.run(instance.id, owner, async () => {
+      let sessionId = instance.sessionId;
+      if (!sessionId) {
+        const session = await engine.client.createSession({ title: instance.name });
+        sessionId = session.id;
+        await store.setSession(instance.id, sessionId);
+      }
+      const prompt = {
+        parts: [{ type: "text" as const, text }],
+        system: instance.systemPrompt,
+        model: instance.model,
+      };
+      try {
+        return await engine.client.sendPrompt(sessionId, prompt);
+      } catch (e) {
+        if (!/404|not found|sess[ãa]o/i.test((e as Error).message)) throw e;
+        const session = await engine.client.createSession({ title: instance.name });
+        await store.setSession(instance.id, session.id);
+        return engine.client.sendPrompt(session.id, prompt);
+      }
+    });
+
     const reply = (result.parts ?? [])
       .map((part) =>
         part.type === "text" && typeof (part as { text?: unknown }).text === "string"
@@ -442,8 +453,115 @@ async function handleApi(
     }
     const engine = await engines.get(id);
     const session = await engine.client.createSession({ title: instance.name });
+    if (instance.model) await engine.client.switchModel(session.id, instance.model);
     await store.setSession(id, session.id);
     json(res, { sessionId: session.id });
+    return;
+  }
+
+  if (seg.length === 4 && seg[3] === "messages" && method === "GET") {
+    const instance = await store.get(id);
+    if (!instance) return notFound(res);
+    if (!instance.sessionId) {
+      json(res, []);
+      return;
+    }
+    const engine = await engines.get(id);
+    try {
+      json(res, await engine.client.listMessages(instance.sessionId));
+    } catch (e) {
+      if (/404/.test((e as Error).message)) throw new HttpError(404, "sessão não encontrada");
+      throw e;
+    }
+    return;
+  }
+
+  if (seg.length === 4 && seg[3] === "session-status" && method === "GET") {
+    const instance = await store.get(id);
+    if (!instance) return notFound(res);
+    if (!instance.sessionId) {
+      json(res, {});
+      return;
+    }
+    const engine = await engines.get(id);
+    json(res, await engine.client.sessionStatuses());
+    return;
+  }
+
+  if (seg.length === 4 && seg[3] === "events" && method === "GET") {
+    const instance = await store.get(id);
+    if (!instance) return notFound(res);
+    const engine = await engines.get(id);
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    res.write(": conectado\n\n");
+    const close = engine.client.streamEvents((event) => {
+      if (!res.writableEnded) res.write(`data: ${JSON.stringify(event)}\n\n`);
+    });
+    const timer = setInterval(() => {
+      if (!res.writableEnded) res.write(": ping\n\n");
+    }, 20_000);
+    const cleanup = () => {
+      clearInterval(timer);
+      close();
+    };
+    res.on("close", cleanup);
+    res.on("error", cleanup);
+    return;
+  }
+
+  if (seg.length === 4 && seg[3] === "prompt" && method === "POST") {
+    const instance = await store.get(id);
+    if (!instance) return notFound(res);
+    const body = await readJson(req, 2_000_000);
+    const text = typeof body.text === "string" ? body.text.trim().slice(0, 200_000) : "";
+    if (!text) throw new HttpError(400, "mensagem vazia");
+    const engine = await engines.get(id);
+    const model = parseModel(body.model) ?? instance.model;
+    const system = typeof body.system === "string" ? body.system : instance.systemPrompt;
+    const prompt = {
+      parts: [{ type: "text" as const, text }],
+      ...(model ? { model } : {}),
+      ...(system ? { system } : {}),
+    };
+
+    // The authenticated web UI is always owner. Discord goes through /bridge.
+    // Hold the grant across the whole turn so tool calls see it.
+    const release = await brains.acquire(id, true);
+    try {
+      let sessionId = instance.sessionId;
+      if (!sessionId) {
+        const session = await engine.client.createSession({ title: instance.name });
+        sessionId = session.id;
+        await store.setSession(id, sessionId);
+      }
+
+      let known: Set<string>;
+      try {
+        known = await engine.client.startPrompt(sessionId, prompt);
+      } catch (e) {
+        if (!/404|not found|sess[ãa]o/i.test((e as Error).message)) throw e;
+        const session = await engine.client.createSession({ title: instance.name });
+        sessionId = session.id;
+        await store.setSession(id, sessionId);
+        known = await engine.client.startPrompt(sessionId, prompt);
+      }
+
+      json(res, { ok: true, sessionId });
+      void engine.client
+        .waitForTurn(sessionId, known)
+        .catch((e: unknown) => {
+          console.error(`[hefesto] prompt de ${instance.name} falhou:`, (e as Error).message);
+        })
+        .finally(() => void release());
+    } catch (e) {
+      await release();
+      throw e;
+    }
     return;
   }
 
@@ -569,8 +687,10 @@ async function catalogProviders(catalog: Hefesto, catalogDir: string): Promise<C
       .filter((p) => p.models.length > 0)
       .sort((a, b) => a.name.localeCompare(b.name));
   } catch {
-    catalogCache = (await catalog.availableProviders())
-      .map((p) => ({
+    const providers = await catalog.availableProviders();
+    const merged = new Map<string, CatalogProvider>();
+    for (const p of providers) {
+      merged.set(p.id, {
         id: p.id,
         name: p.name,
         models: Object.entries(p.models ?? {}).map(([id, info]) => ({
@@ -578,8 +698,20 @@ async function catalogProviders(catalog: Hefesto, catalogDir: string): Promise<C
           name: info.name ?? id,
           free: modelIsFree(info, p.id),
         })),
-      }))
-      .filter((p) => p.models.length > 0);
+      });
+    }
+    // v2 keeps the connectable integrations apart from the active providers,
+    // so merge them in to keep the provider picker complete.
+    try {
+      for (const integration of await catalog.client.listIntegrations()) {
+        if (!merged.has(integration.id)) {
+          merged.set(integration.id, { id: integration.id, name: integration.name, models: [] });
+        }
+      }
+    } catch {
+      /* catálogo de integrações indisponível */
+    }
+    catalogCache = [...merged.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
   return catalogCache;
 }
@@ -592,6 +724,14 @@ function parseAuth(body: Record<string, unknown>): { providerID: string; key: st
   if (typeof providerID !== "string" || !providerID.trim()) throw new HttpError(400, "provedor inválido");
   if (typeof key !== "string" || !key.trim()) throw new HttpError(400, "informe a chave do provedor");
   return { providerID: providerID.trim().slice(0, 120), key: key.trim().slice(0, 8000) };
+}
+
+function parseModel(value: unknown): ModelRef | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { providerID, modelID } = value as Record<string, unknown>;
+  if (typeof providerID !== "string" || !providerID.trim()) return undefined;
+  if (typeof modelID !== "string" || !modelID.trim()) return undefined;
+  return { providerID: providerID.trim(), modelID: modelID.trim() };
 }
 
 async function pickModel(engine: Hefesto, preferredProvider?: string): Promise<ModelRef | undefined> {
@@ -622,17 +762,28 @@ async function readJson(req: http.IncomingMessage, limit = 1_000_000): Promise<R
   }
 }
 
-function proxy(req: http.IncomingMessage, res: http.ServerResponse, targetPath: string, targetPort: number): void {
+function proxy(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  targetPath: string,
+  targetPort: number,
+  authorization?: string,
+): void {
+  const pathname = targetPath.split("?")[0];
+  const headers: http.OutgoingHttpHeaders = { ...req.headers, host: `127.0.0.1:${targetPort}` };
+  // The v2 surface sits behind basic auth; the browser never sees the password,
+  // so the proxy injects it while leaving an explicit client header alone.
+  if (authorization && !headers.authorization) headers.authorization = authorization;
   const opts = {
     hostname: "127.0.0.1",
     port: targetPort,
     path: targetPath,
     method: req.method,
-    headers: { ...req.headers, host: `127.0.0.1:${targetPort}` },
+    headers,
   };
   const p = http.request(opts, (pr) => {
     const h = { ...pr.headers };
-    if (targetPath.split("?")[0] === "/event") h["content-type"] = "text/event-stream";
+    if (pathname === "/event" || pathname === "/api/event") h["content-type"] = "text/event-stream";
     delete h["transfer-encoding"];
     res.writeHead(pr.statusCode ?? 200, h);
     pr.pipe(res);

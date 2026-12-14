@@ -283,10 +283,10 @@ export const api = {
     http(`/api/instances/${encodeURIComponent(id)}/abort`, "POST", {}),
 
   sessionStatuses: (instanceId: string): Promise<Record<string, { type: "idle" | "busy" | "retry" }>> =>
-    http(`/oc/i/${encodeURIComponent(instanceId)}/session/status`, "GET"),
+    http(`/api/instances/${encodeURIComponent(instanceId)}/session-status`, "GET"),
 
   listMessages: (instanceId: string, sessionId: string): Promise<OpencodeMessage[]> =>
-    http(`/oc/i/${encodeURIComponent(instanceId)}/session/${sessionId}/message`, "GET"),
+    http(`/api/instances/${encodeURIComponent(instanceId)}/messages`, "GET"),
 
   sendPrompt: (
     instanceId: string,
@@ -294,14 +294,17 @@ export const api = {
     parts: Array<{ type: "text"; text: string }>,
     opts: { model?: ModelRef; system?: string },
   ): Promise<void> =>
-    http(`/oc/i/${encodeURIComponent(instanceId)}/session/${sessionId}/prompt_async`, "POST", {
-      parts,
+    http(`/api/instances/${encodeURIComponent(instanceId)}/prompt`, "POST", {
+      text: parts
+        .map((part) => (part.type === "text" ? part.text : ""))
+        .filter(Boolean)
+        .join("\n\n"),
       ...(opts.model ? { model: opts.model } : {}),
       ...(opts.system ? { system: opts.system } : {}),
     }),
 
-  subscribe: (instanceId: string, onEvent: (e: { type: string; properties?: any }) => void): (() => void) => {
-    const es = new EventSource(`/oc/i/${encodeURIComponent(instanceId)}/event`);
+  subscribe: (instanceId: string, onEvent: (e: { type: string; properties?: any; data?: any }) => void): (() => void) => {
+    const es = new EventSource(`/api/instances/${encodeURIComponent(instanceId)}/events`);
     es.onmessage = (m) => {
       try {
         onEvent(JSON.parse(m.data));

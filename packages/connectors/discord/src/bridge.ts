@@ -79,7 +79,7 @@ async function handleMessage(client: Client, message: Message): Promise<void> {
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: context }),
+        body: JSON.stringify({ text: context, authorId: message.author.id }),
         signal: AbortSignal.timeout(600_000),
       },
     );

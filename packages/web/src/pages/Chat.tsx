@@ -41,6 +41,50 @@ function partToBlock(part: OpencodePart): Block | null {
   return null;
 }
 
+function upsertTextBlock(blocks: Block[], id: string, text: string, append: boolean): Block[] {
+  const index = blocks.findIndex((block) => block.id === id);
+  if (index === -1) {
+    return [...blocks, { id, kind: "text", text }];
+  }
+  return blocks.map((block, position) => {
+    if (position !== index) return block;
+    const current = block.kind === "text" ? block.text : "";
+    return { id, kind: "text", text: append ? current + text : text };
+  });
+}
+
+function upsertToolBlock(
+  blocks: Block[],
+  block: { id: string; kind: "tool"; tool?: string; title?: string; status?: string },
+): Block[] {
+  const index = blocks.findIndex((item) => item.id === block.id);
+  if (index === -1) {
+    return [
+      ...blocks,
+      { id: block.id, kind: "tool", tool: block.tool ?? "tool", title: block.title, status: block.status },
+    ];
+  }
+  return blocks.map((item, position) => {
+    if (position !== index || item.kind !== "tool") return item;
+    return {
+      id: item.id,
+      kind: "tool",
+      tool: block.tool ?? item.tool,
+      title: block.title ?? item.title,
+      status: block.status ?? item.status,
+    };
+  });
+}
+
+function toolTitle(input: unknown): string | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  for (const key of ["description", "command", "filePath", "path", "pattern", "url", "query"]) {
+    const value = (input as Record<string, unknown>)[key];
+    if (typeof value === "string" && value.trim()) return value.trim().slice(0, 160);
+  }
+  return undefined;
+}
+
 function hydrate(list: OpencodeMessage[]): Msg[] {
   const messages: Msg[] = [];
   for (const item of list) {
@@ -118,19 +162,69 @@ export default function Chat() {
       });
     }
 
+    function updateText(messageID: string, blockID: string, text: string, append: boolean) {
+      setMessages((prev) => {
+        const idx = prev.findIndex((m) => m.id === messageID);
+        if (idx === -1) {
+          return [
+            ...prev,
+            { id: messageID, role: "assistant", blocks: upsertTextBlock([], blockID, text, append) },
+          ];
+        }
+        const msg = prev[idx]!;
+        const next = [...prev];
+        next[idx] = { ...msg, blocks: upsertTextBlock(msg.blocks, blockID, text, append) };
+        return next;
+      });
+    }
+
+    function updateTool(
+      messageID: string,
+      block: { id: string; kind: "tool"; tool?: string; title?: string; status?: string },
+    ) {
+      setMessages((prev) => {
+        const idx = prev.findIndex((m) => m.id === messageID);
+        if (idx === -1) {
+          return [...prev, { id: messageID, role: "assistant", blocks: upsertToolBlock([], block) }];
+        }
+        const msg = prev[idx]!;
+        const next = [...prev];
+        next[idx] = { ...msg, blocks: upsertToolBlock(msg.blocks, block) };
+        return next;
+      });
+    }
+
+    async function refresh() {
+      const sessionId = sessionRef.current;
+      if (!sessionId) return;
+      try {
+        setMessages(hydrate(await api.listMessages(id, sessionId)));
+      } catch {
+        /* histórico é apenas um reforço: os eventos seguem valendo */
+      }
+    }
+
     (async () => {
-      const [{ instance }, prov, st, conn] = await Promise.all([
-        api.instance(id),
-        api.instanceProviders(id),
-        api.status(),
-        api.instanceConnectors(id),
-      ]);
+      const { instance } = await api.instance(id);
       if (!alive) return;
       setInstance(instance);
-      setProviders(prov.providers);
-      setConnectors(conn.connectors);
       setModel(instance.model);
-      setDefaultModel(st.defaultModel);
+
+      // Cabeçalho e histórico não esperam catálogo de conectores/provedores.
+      void Promise.all([
+        api
+          .instanceProviders(id)
+          .then((prov) => alive && setProviders(prov.providers))
+          .catch(() => undefined),
+        api
+          .status()
+          .then((st) => alive && setDefaultModel(st.defaultModel))
+          .catch(() => undefined),
+        api
+          .instanceConnectors(id)
+          .then((conn) => alive && setConnectors(conn.connectors))
+          .catch(() => undefined),
+      ]);
 
       let sessionId = (await api.ensureSession(instance.id)).sessionId;
       if (!alive) return;
@@ -151,8 +245,11 @@ export default function Chat() {
 
       let sawStatus = false;
       close = api.subscribe(id, (e) => {
-        const p = e.properties ?? {};
-        if (p.sessionID && p.sessionID !== sessionRef.current) return;
+        const p: any = e.properties ?? {};
+        const d: any = e.data ?? {};
+        const sessionID = d.sessionID ?? p.sessionID;
+        if (sessionID && sessionID !== sessionRef.current) return;
+
         if (e.type === "session.status") {
           sawStatus = true;
           setBusy(p.status?.type !== "idle");
@@ -167,6 +264,70 @@ export default function Chat() {
           const message = String(p.error?.data?.message ?? p.error?.message ?? "erro desconhecido");
           setError(message.slice(0, 240));
           setBusy(false);
+        } else if (e.type === "session.execution.started") {
+          setBusy(true);
+        } else if (
+          e.type === "session.execution.succeeded" ||
+          e.type === "session.execution.interrupted" ||
+          e.type === "session.idle"
+        ) {
+          setBusy(false);
+          void refresh();
+        } else if (e.type === "session.execution.failed") {
+          const message = String(d.error?.message ?? "a execução falhou");
+          setError(message.slice(0, 240));
+          setBusy(false);
+          void refresh();
+        } else if (e.type === "session.retry.scheduled") {
+          setBusy(true);
+        } else if (e.type === "session.text.started") {
+          if (typeof d.assistantMessageID === "string") {
+            updateText(d.assistantMessageID, `${d.assistantMessageID}-text-${d.ordinal ?? 0}`, "", false);
+          }
+        } else if (e.type === "session.text.delta") {
+          if (typeof d.assistantMessageID === "string") {
+            updateText(
+              d.assistantMessageID,
+              `${d.assistantMessageID}-text-${d.ordinal ?? 0}`,
+              String(d.delta ?? ""),
+              true,
+            );
+          }
+        } else if (e.type === "session.text.ended") {
+          if (typeof d.assistantMessageID === "string") {
+            updateText(
+              d.assistantMessageID,
+              `${d.assistantMessageID}-text-${d.ordinal ?? 0}`,
+              String(d.text ?? ""),
+              false,
+            );
+          }
+        } else if (e.type === "session.tool.input.started") {
+          if (typeof d.assistantMessageID === "string" && typeof d.id === "string") {
+            updateTool(d.assistantMessageID, {
+              id: d.id,
+              kind: "tool",
+              tool: String(d.name ?? "tool"),
+              status: "running",
+            });
+          }
+        } else if (e.type === "session.tool.called") {
+          if (typeof d.assistantMessageID === "string" && typeof d.id === "string") {
+            updateTool(d.assistantMessageID, {
+              id: d.id,
+              kind: "tool",
+              title: toolTitle(d.input),
+              status: "running",
+            });
+          }
+        } else if (e.type === "session.tool.success") {
+          if (typeof d.assistantMessageID === "string" && typeof d.id === "string") {
+            updateTool(d.assistantMessageID, { id: d.id, kind: "tool", status: "completed" });
+          }
+        } else if (e.type === "session.tool.failed") {
+          if (typeof d.assistantMessageID === "string" && typeof d.id === "string") {
+            updateTool(d.assistantMessageID, { id: d.id, kind: "tool", status: "error" });
+          }
         }
       });
 
@@ -207,6 +368,13 @@ export default function Chat() {
         model: model ?? defaultModel,
         system: instance?.systemPrompt,
       });
+      // v2 returns as soon as the prompt is queued, so its user message is only
+      // visible after a history refresh.
+      try {
+        setMessages(hydrate(await api.listMessages(id, sessionId)));
+      } catch {
+        /* o evento de execução atualiza em seguida */
+      }
     } catch (e) {
       const message = (e as Error).message;
       if (instance && /404|not found/i.test(message)) {

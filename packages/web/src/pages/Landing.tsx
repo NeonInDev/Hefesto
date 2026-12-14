@@ -45,7 +45,7 @@ export default function Landing() {
         <section className="hero">
           <AsciiArt />
           <p className="hero-lead">
-            A forja de agentes do <strong>opencode</strong>. Escolha um modelo, conecte seu provedor e crie
+            A forja de agentes do <strong>opencode</strong> (vibe codado). Escolha um modelo, conecte seu provedor e crie
             instâncias com nome, foto e personalidade próprios — cada uma com seu agente e sua conversa.
           </p>
           <div className="hero-actions">

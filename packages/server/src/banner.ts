@@ -11,6 +11,6 @@ const RESET = "\x1b[0m";
 
 export function printBanner(webUrl: string): void {
   console.log(AMBER + ASCII_ART + RESET);
-  console.log(`${DIM}  a forja de agentes opencode · ${webUrl}${RESET}`);
+  console.log(`${DIM}  a forja de agentes opencode (vibe codado) · ${webUrl}${RESET}`);
   console.log("");
 }

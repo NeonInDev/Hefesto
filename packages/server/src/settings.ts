@@ -38,7 +38,7 @@ export class SettingsStore {
         );
       }
     } catch {
-      this.data = { defaultConnectors: ["discord"] };
+      this.data = { defaultConnectors: ["discord", "hefesto", "pc"] };
       await this.persist();
     }
   }
